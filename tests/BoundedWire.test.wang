@@ -1,0 +1,71 @@
+import "../src/lib.wang" as bm;
+@Test
+fn GoldenFullWidthFieldsMatchPinnedGoEncoder() {
+    var max: uint64 = 18446744073709551615;
+    var min: int64 = -9223372036854775808;
+    var maxSigned: int64 = 9223372036854775807;
+    var w = bm.NewWriter();
+    bm.WriteUnsigned64Field(w, 1, max);
+    bm.WriteSint64Field(w, 2, min);
+    bm.WriteUnsignedFixed64Field(w, 3, max);
+    bm.WriteSint64Field(w, 4, maxSigned);
+    AssertEq(w.Hex, "08ffffffffffffffffff0110ffffffffffffffffff0119ffffffffffffffff20feffffffffffffffff01");
+    var r = bm.NewReader(w.Hex);
+    AssertEq(bm.ReadTag(r).Field, 1);
+    AssertEq(bm.ReadUnsignedVarint(r), max);
+    AssertEq(bm.ReadTag(r).Field, 2);
+    AssertEq(bm.ReadSint64(r), min);
+    AssertEq(bm.ReadTag(r).Field, 3);
+    AssertEq(bm.ReadUnsignedFixed64(r), max);
+    AssertEq(bm.ReadTag(r).Field, 4);
+    AssertEq(bm.ReadSint64(r), maxSigned);
+    Assert(bm.ReaderOk(r));
+    Assert(bm.Eof(r));
+}
+@Test
+fn RejectsMalformedWireWithoutPartialValue() {
+    var overflow = bm.NewReader("ffffffffffffffffff02");
+    bm.ReadUnsignedVarint(overflow);
+    Assert(!bm.ReaderOk(overflow));
+    AssertEq(overflow.Error, "varint_overflow");
+    AssertEq(overflow.Pos, 0);
+    var truncated = bm.NewReader("80");
+    bm.ReadVarint(truncated);
+    Assert(!bm.ReaderOk(truncated));
+    AssertEq(truncated.Pos, 0);
+    var len = bm.NewReader("ffffffffffffffffff01");
+    bm.ReadBytesHex(len);
+    Assert(!bm.ReaderOk(len));
+    AssertEq(len.Pos, 0);
+    var fixed = bm.NewReader("aabb");
+    bm.ReadUnsignedFixed64(fixed);
+    Assert(!bm.ReaderOk(fixed));
+    AssertEq(fixed.Pos, 0);
+    var invalid = bm.NewReader("0z");
+    Assert(!bm.ReaderOk(invalid));
+    var wrongTag = bm.NewReader("0f");
+    bm.ReadTag(wrongTag);
+    Assert(!bm.ReaderOk(wrongTag));
+}
+@Test
+fn InvalidWriterCannotEmitPartialField() {
+    var w = bm.NewWriter();
+    bm.WriteUint64Field(w, 1, -1);
+    Assert(!bm.WriterOk(w));
+    AssertEq(w.Hex, "");
+    var wrong = bm.NewWriter();
+    bm.WriteBytesHex(wrong, 1, "abc");
+    Assert(!bm.WriterOk(wrong));
+    AssertEq(wrong.Hex, "");
+    var tag = bm.NewWriter();
+    bm.WriteString(tag, 0, "bad");
+    Assert(!bm.WriterOk(tag));
+    AssertEq(tag.Hex, "");
+    var packed = bm.NewReader("08011202aabb");
+    AssertEq(bm.ReadTag(packed).Field, 1);
+    Assert(bm.SkipField(packed, 0));
+    AssertEq(bm.ReadTag(packed).Field, 2);
+    Assert(bm.SkipField(packed, 2));
+    Assert(bm.ReaderOk(packed));
+    Assert(bm.Eof(packed));
+}
