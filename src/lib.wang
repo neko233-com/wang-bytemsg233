@@ -27,12 +27,31 @@ fn ByteHex(v: int64) -> string {
 pub class Writer {
     Hex: string;
     Error: string;
+
+    fn AppendHex(data: string) {
+        if (self.Error == "") { self.Hex += data; }
+    }
+
+    fn Fail(reason: string) {
+        if (self.Error == "") { self.Error = reason; }
+    }
 }
 
 pub class Reader {
     Hex: string;
     Pos: int64;
     Error: string;
+
+    fn Advance(count: int64) {
+        self.Pos += count;
+    }
+
+    // A failed field consumes nothing, including its length or tag prefix.
+    fn FailAt(start: int64, reason: string) {
+        if (self.Error != "") { return; }
+        self.Pos = start;
+        self.Error = reason;
+    }
 }
 
 pub class Tag {
@@ -80,7 +99,7 @@ fn DecodeZigZag(value: uint64) -> int64 {
 
 
 fn WriteByte(w: Writer, v: int64) -> void {
-    if (WriterOk(w)) { w.Hex += ByteHex(v % 256); }
+    if (WriterOk(w)) { w.AppendHex(ByteHex(v % 256)); }
 }
 pub fn WriteUnsignedVarint(w: Writer, value: uint64) -> void {
     if (!WriterOk(w)) { return; }
@@ -94,7 +113,7 @@ pub fn WriteUnsignedVarint(w: Writer, value: uint64) -> void {
 // Signed API preserves nonnegative inputs; use the unsigned API for uint64.
 pub fn WriteVarint(w: Writer, value: int64) -> void {
     if (!WriterOk(w)) { return; }
-    if (value < 0) { w.Error = "negative_unsigned_value"; return; }
+    if (value < 0) { w.Fail("negative_unsigned_value"); return; }
     WriteUnsignedVarint(w, value as uint64);
 }
 pub fn ZigZagEncode(n: int64) -> int64 { return SignedBits(EncodeZigZag(n)); }
@@ -104,7 +123,7 @@ pub fn WriteSint64(w: Writer, value: int64) -> void {
 }
 pub fn WriteTag(w: Writer, field: int64, wire: int64) -> void {
     if (!WriterOk(w)) { return; }
-    if (field <= 0 || field > 536870911 || (wire != 0 && wire != 1 && wire != 2 && wire != 5)) { w.Error = "invalid_tag"; return; }
+    if (field <= 0 || field > 536870911 || (wire != 0 && wire != 1 && wire != 2 && wire != 5)) { w.Fail("invalid_tag"); return; }
     WriteVarint(w, field * 8 + wire);
 }
 fn WriteUnsignedFixed(w: Writer, value: uint64, width: int64) -> void {
@@ -134,21 +153,21 @@ pub fn WriteString(w: Writer, field: int64, text: string) -> void {
     WriteTag(w, field, 2);
     if (!WriterOk(w)) { return; }
     WriteVarint(w, hex.Len() / 2);
-    w.Hex += hex;
+    w.AppendHex(hex);
 }
 
 pub fn WriteBytesHex(w: Writer, field: int64, data_hex: string) -> void {
     if (!WriterOk(w)) { return; }
-    if (!ValidHex(data_hex)) { w.Error = "invalid_hex"; return; }
+    if (!ValidHex(data_hex)) { w.Fail("invalid_hex"); return; }
     WriteTag(w, field, 2);
     if (!WriterOk(w)) { return; }
     WriteVarint(w, data_hex.Len() / 2);
-    w.Hex += data_hex;
+    w.AppendHex(data_hex);
 }
 
 pub fn WriteUint64Field(w: Writer, field: int64, value: int64) -> void {
     if (!WriterOk(w)) { return; }
-    if (value < 0) { w.Error = "negative_unsigned_value"; return; }
+    if (value < 0) { w.Fail("negative_unsigned_value"); return; }
     WriteTag(w, field, 0);
     WriteVarint(w, value);
 }
@@ -178,16 +197,16 @@ pub fn ReadUnsignedVarint(r: Reader) -> uint64 {
     var i: int64 = 0;
     var pos = r.Pos;
     while (i < 10) {
-        if (pos < 0 || pos > r.Hex.Len() - 2) { r.Error = "truncated_varint"; return 0; }
+        if (pos < 0 || pos > r.Hex.Len() - 2) { r.FailAt(r.Pos, "truncated_varint"); return 0; }
         var b = ByteAt(r.Hex, pos);
         pos += 2;
-        if (i == 9 && b > 1) { r.Error = "varint_overflow"; return 0; }
+        if (i == 9 && b > 1) { r.FailAt(r.Pos, "varint_overflow"); return 0; }
         result += ((b % 128) as uint64) * shift;
-        if (b < 128) { r.Pos = pos; return result; }
+        if (b < 128) { r.Advance(pos - r.Pos); return result; }
         i += 1;
         if (i < 10) { shift *= 128; }
     }
-    r.Error = "varint_overflow";
+    r.FailAt(r.Pos, "varint_overflow");
     return 0;
 }
 pub fn ReadVarint(r: Reader) -> int64 { return SignedBits(ReadUnsignedVarint(r)); }
@@ -199,20 +218,20 @@ pub fn ReadTag(r: Reader) -> Tag {
     var wire = value % 8;
     if (!ReaderOk(r)) { return new Tag { Field: 0, Wire: -1 }; }
     if (field == 0 || field > 536870911 || (wire != 0 && wire != 1 && wire != 2 && wire != 5)) {
-        r.Pos = start; r.Error = "invalid_tag"; return new Tag { Field: 0, Wire: -1 };
+        r.FailAt(start, "invalid_tag"); return new Tag { Field: 0, Wire: -1 };
     }
     return new Tag { Field: field as int64, Wire: wire as int64 };
 }
 fn ReadUnsignedFixed(r: Reader, width: int64) -> uint64 {
     if (!ReaderOk(r)) { return 0; }
-    if (r.Pos < 0 || r.Pos > r.Hex.Len() - width * 2) { r.Error = "truncated_fixed"; return 0; }
+    if (r.Pos < 0 || r.Pos > r.Hex.Len() - width * 2) { r.FailAt(r.Pos, "truncated_fixed"); return 0; }
     var value: uint64 = 0;
     var i = width - 1;
     while (i >= 0) {
         value = value * 256 + (ByteAt(r.Hex, r.Pos + i * 2) as uint64);
         i -= 1;
     }
-    r.Pos += width * 2;
+    r.Advance(width * 2);
     return value;
 }
 pub fn ReadFixed32(r: Reader) -> int64 { return ReadUnsignedFixed(r, 4) as int64; }
@@ -223,10 +242,10 @@ pub fn ReadBytesHex(r: Reader) -> string {
     var start = r.Pos;
     var length = ReadUnsignedVarint(r);
     if (!ReaderOk(r)) { return ""; }
-    if (length > ((r.Hex.Len() - r.Pos) / 2) as uint64) { r.Error = "truncated_bytes"; r.Pos = start; return ""; }
+    if (length > ((r.Hex.Len() - r.Pos) / 2) as uint64) { r.FailAt(start, "truncated_bytes"); return ""; }
     var count = (length as int64) * 2;
     var out = r.Hex.Substr(r.Pos as int32, count as int32);
-    r.Pos += count;
+    r.Advance(count);
     return out;
 }
 pub fn ReadString(r: Reader) -> string { return Crypto.HexDecode(ReadBytesHex(r)); }
@@ -235,7 +254,7 @@ pub fn SkipField(r: Reader, wire: int64) -> bool {
     if (wire == 1) { ReadUnsignedFixed64(r); return ReaderOk(r); }
     if (wire == 2) { ReadBytesHex(r); return ReaderOk(r); }
     if (wire == 5) { ReadFixed32(r); return ReaderOk(r); }
-    if (ReaderOk(r)) { r.Error = "unsupported_wire"; }
+    r.FailAt(r.Pos, "unsupported_wire");
     return false;
 }
 pub fn Eof(r: Reader) -> bool { return !ReaderOk(r) || r.Pos >= r.Hex.Len(); }
