@@ -18,9 +18,9 @@ fn HexVal(c: string) -> int64 {
 }
 
 fn ByteHex(v: int64) -> string {
-    let digits: string = "0123456789abcdef";
-    let hi: string = digits.Substr((v / 16) as int32, 1);
-    let lo: string = digits.Substr((v % 16) as int32, 1);
+    const digits: string = "0123456789abcdef";
+    const hi: string = digits.Substr((v / 16) as int32, 1);
+    const lo: string = digits.Substr((v % 16) as int32, 1);
     return hi + lo;
 }
 
